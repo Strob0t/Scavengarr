@@ -192,6 +192,7 @@ def parse_language(
             code=code,
             label=_label_for(code, is_dubbed=True),
             is_dubbed=True,
+            is_plugin_default=True,
         )
 
     return None

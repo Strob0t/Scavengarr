@@ -277,7 +277,8 @@ The search runner counts the dropped results per plugin in the plugins' long-ter
 
 Resolution starts while the plugins still search (`HosterResolution` in `application/stremio/resolution.py`).
 A result's dead alternatives, which link validation rejected, are left out: when a result carries a non-empty `validated_links`, the stream converter keeps only those links from its `download_links`.
-Each batch of results is ranked with the ones before, and among the top `stremio.max_probe_count` streams each hoster's best link resolves through `HosterResolverRegistry.resolve`, at most `stremio.probe_concurrency` at once.
+Each batch of results is ranked and merged with the ones before; a batch that repeats a known URL ranks all results so far again, so the copies of one URL share their language ([Ranking](#ranking)) whatever batch brought them, and the hoster and language groups follow a changed language.
+Among the top `stremio.max_probe_count` streams each hoster's best link resolves through `HosterResolverRegistry.resolve`, at most `stremio.probe_concurrency` at once.
 Before the window, `stremio.max_links_per_hoster` (2 in production) keeps each hoster, language and source's best links, with an aggregate cap of twice that per hoster and language across sources, so a site that lists dozens of links for the same hosters cannot fill it and one hoster cannot fill it through many sources; a link whose stream already resolved is exempt and stays.
 The streams of one hoster and language resolve in rank order: the next one only after the better one failed, and none while one runs or after one resolved.
 A better-ranked link that arrives later resolves too, and each URL resolves once.
@@ -328,7 +329,7 @@ Hoster names are resolver names (`HosterResolverRegistry.canonical_hoster`):
 - A placeholder label such as `unknown` falls through to the URL.
 
 A stream's language comes from its release name (guessit), else from the plugin's label for the link (`parse_language()`), else from the plugin's default language.
-A link that names no language (`unknown`, or none) takes the language another link to the same URL names (`_share_link_languages()` in `stream_converter.py`): the same hoster URL is the same file, so a release name or label of one copy describes the other. Only a language every named copy agrees on is shared (a dub and a sub of one URL count as one language); conflicting languages leave it unnamed, and a named language is never replaced.
+A link that names no language (`unknown`, or none) takes the language another link to the same URL names (`_share_link_languages()` in `stream_converter.py`): the same hoster URL is the same file, so a release name or label of one copy describes the other. Only a language every named copy agrees on is shared (a dub and a sub of one URL count as one language); conflicting languages leave it unnamed, and a named language is never replaced. A plugin's default language is a guess (`StreamLanguage.is_plugin_default`): it is not shared, does not count as a conflict, and is not replaced.
 In a release name, German audio wins over any subtitle language ("German.DL.EngSub" is `de`), German subtitles win over a foreign audio ("English.German.Subbed" is `de-sub`), and otherwise the subtitle's language comes before the audio's ("English.EngSub" is `en-sub`).
 `parse_language()` reads English and German words: "German Sub", "Ger-Sub" and "Japanisch mit deutschen Untertiteln" are `de-sub`, "Englisch" is `en`, and "Original", "Originalversion" and "OV" are `ov` (the original audio, whichever language it is), which ranks with the score of an unknown language unless the scores name it.
 An unrecognised label falls back to the plugin's default language.

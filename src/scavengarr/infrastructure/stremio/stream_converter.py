@@ -197,14 +197,19 @@ def _share_link_languages(streams: list[RankedStream]) -> list[RankedStream]:
     pointed at one URL). Only a language every named copy agrees on is
     shared - a dub and a sub of one URL count as one language, conflicting
     languages keep the unnamed copy unnamed - and a named language is never
-    replaced. A dubbed label names the shared language before a subtitle
+    replaced. A plugin's default language is a guess: it is neither shared
+    nor replaced. A dubbed label names the shared language before a subtitle
     one.
     """
     languages: dict[str, set[str]] = {}
     labels: dict[str, StreamLanguage] = {}
     for stream in streams:
         language = stream.language
-        if language is None or language.code == UNKNOWN_LANGUAGE_CODE:
+        if (
+            language is None
+            or language.code == UNKNOWN_LANGUAGE_CODE
+            or language.is_plugin_default
+        ):
             continue
         languages.setdefault(stream.url, set()).add(language.code.split("-")[0])
         current = labels.get(stream.url)

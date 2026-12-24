@@ -9,18 +9,26 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from scavengarr.application.stremio.search_cache import CachedSearch
+from scavengarr.application.stremio.search_progress import SearchProgress
 from scavengarr.application.use_cases.stremio_stream import StremioStreamUseCase
 from scavengarr.domain.entities.stremio import (
+    RankedStream,
     ResolvedStream,
     StreamQuality,
     TitleMatchInfo,
 )
 from scavengarr.domain.plugins.base import SearchResult
 from scavengarr.infrastructure.concurrency import ConcurrencyPool
+from scavengarr.infrastructure.stremio.stream_converter import convert_search_results
+from scavengarr.infrastructure.stremio.stream_sorter import StreamSorter
 
+from . import stremio_support
 from .stremio_support import (
     DOOD,
     SEARCH_KEY,
@@ -993,3 +1001,158 @@ class TestAnswerPolicy:
         assert [video(uc, s) for s in second] == ["https://cdn.example/fast.mp4"]
         assert fast.isolated_search.await_count == 1
         await uc.aclose()
+
+
+class _Batches(SearchProgress):
+    """A running search whose results the test hands out batch by batch."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.listening: list[asyncio.Event] = []
+
+    def listen(self, event: asyncio.Event) -> None:
+        self.listening.append(event)
+
+    def unlisten(self, event: asyncio.Event) -> None:
+        self.listening.remove(event)
+
+    def tell(self) -> None:
+        for event in self.listening:
+            event.set()
+
+
+def _listed(source: str, url: str, language: str) -> SearchResult:
+    """*source*'s link to *url*, with the language the site names."""
+    return make_search_result(
+        title="Iron Man",
+        download_links=[{"url": url, "quality": "1080p", "language": language}],
+        metadata={"source_plugin": source},
+    )
+
+
+def _rows(ranked: list[RankedStream]) -> list[tuple[str, str, str, int]]:
+    return [
+        (s.source_plugin, s.url, s.language.code if s.language else "", s.rank_score)
+        for s in ranked
+    ]
+
+
+def _languages(ranked: list[RankedStream]) -> dict[str, str]:
+    """Each source's language, for searches with one link per source."""
+    return {source: code for source, _, code, _ in _rows(ranked)}
+
+
+class TestLanguagesAcrossBatches:
+    """Copies of one URL share their language whatever batch brought them.
+
+    The resolutions wait at a gate until the flow took every batch, so a
+    batch is never merged with the next one and the answer is not due early.
+    """
+
+    _VOE = "https://voe.sx/e/one"
+    _DOOD = "https://dood.to/e/one"
+    _TAPE = "https://streamtape.com/e/one"
+
+    @pytest.fixture(autouse=True)
+    def _record_conversions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The real converter, noting each result it is given."""
+        self.converted: list[SearchResult] = []
+
+        def _convert(
+            results: list[SearchResult], *args: Any, **kwargs: Any
+        ) -> list[RankedStream]:
+            self.converted.extend(results)
+            return convert_search_results(results, *args, **kwargs)
+
+        monkeypatch.setattr(stremio_support, "convert_search_results", _convert)
+
+    def _conversions(self, result: SearchResult) -> int:
+        return sum(seen is result for seen in self.converted)
+
+    async def _run(
+        self, *batches: list[SearchResult]
+    ) -> tuple[list[RankedStream], list[str]]:
+        """The flow's ranking after *batches*, and the URLs it resolved."""
+        gate = asyncio.Event()
+        resolutions = Resolutions(gate=gate)
+        search = _Batches()
+        flow = make_use_case()._resolve_flow  # noqa: SLF001
+        answer = asyncio.create_task(
+            flow.resolve(
+                search,
+                {},
+                resolutions.resolve,
+                deadline=time.monotonic() + 10,
+                key=SEARCH_KEY,
+                from_cache=False,
+            )
+        )
+        for batch in batches:
+            search.results.extend(batch)
+            search.tell()
+            await eventually(
+                lambda batch=batch: all(self._conversions(r) for r in batch)
+            )
+        search.done = True
+        search.tell()
+        gate.set()
+        ranked, _ = await answer
+        return ranked, resolutions.calls
+
+    async def test_batches_share_a_later_named_language(self) -> None:
+        ranked, _ = await self._run(
+            [_listed("a", self._VOE, "unknown")],
+            [_listed("b", self._VOE, "German Dub")],
+        )
+        assert _languages(ranked) == {"a": "de", "b": "de"}
+
+    async def test_batches_share_an_earlier_named_language(self) -> None:
+        ranked, _ = await self._run(
+            [_listed("a", self._VOE, "German Dub")],
+            [_listed("b", self._VOE, "unknown")],
+        )
+        assert _languages(ranked) == {"a": "de", "b": "de"}
+
+    async def test_three_batches_rank_like_one(self) -> None:
+        batches = [
+            [
+                _listed("a", self._VOE, "unknown"),
+                _listed("a", self._DOOD, "English Dub"),
+            ],
+            [
+                _listed("b", self._VOE, "German Dub"),
+                _listed("b", self._TAPE, "unknown"),
+            ],
+            [
+                _listed("c", self._TAPE, "German Dub"),
+                _listed("c", self._DOOD, "unknown"),
+            ],
+        ]
+        ranked, calls = await self._run(*batches)
+
+        results = [result for batch in batches for result in batch]
+        at_once = StreamSorter(make_config()).sort(convert_search_results(results))
+        rows = _rows(ranked)
+        assert rows == _rows(at_once)
+        assert len({(source, url) for source, url, _, _ in rows}) == len(rows)
+        assert sorted(calls) == sorted([self._VOE, self._DOOD, self._TAPE])
+
+    async def test_three_batches_with_a_conflict_stay_unnamed(self) -> None:
+        """The second batch alone would name the first one's copy."""
+        ranked, _ = await self._run(
+            [_listed("a", self._VOE, "unknown")],
+            [_listed("b", self._VOE, "German Dub")],
+            [_listed("c", self._VOE, "English Dub")],
+        )
+        assert _languages(ranked) == {"a": "unknown", "b": "de", "c": "en"}
+
+    async def test_batches_without_a_common_url_convert_once(self) -> None:
+        batches = [
+            [_listed("a", self._VOE, "unknown")],
+            [_listed("b", self._DOOD, "German Dub")],
+            [_listed("c", self._TAPE, "English Dub")],
+        ]
+        ranked, _ = await self._run(*batches)
+
+        assert len(ranked) == 3
+        assert [self._conversions(r) for batch in batches for r in batch] == [1, 1, 1]
