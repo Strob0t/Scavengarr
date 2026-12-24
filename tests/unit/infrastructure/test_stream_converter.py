@@ -12,7 +12,11 @@ from scavengarr.domain.entities.stremio import (
     StreamQuality,
 )
 from scavengarr.domain.plugins.base import SearchResult
-from scavengarr.infrastructure.stremio.release_parser import ParsedQuality
+from scavengarr.infrastructure.stremio.release_parser import (
+    ParsedQuality,
+    parse_language,
+    parse_quality,
+)
 from scavengarr.infrastructure.stremio.stream_converter import (
     _extract_hoster,
     _normalize_hoster_name,
@@ -657,3 +661,42 @@ class TestShareLinkLanguages:
         )
         streams = convert_search_results([result])
         assert [s.language for s in streams] == [_GERMAN, _GERMAN]
+
+
+def _copy(source: str, language: str | None = None) -> SearchResult:
+    """*source*'s copy of one URL, with the language its link names."""
+    link = {"url": "https://strmup.to/abc"}
+    if language is not None:
+        link["language"] = language
+    return _make_result(download_links=[link], metadata={"source_plugin": source})
+
+
+class TestPluginDefaultLanguage:
+    """A plugin's default language is a guess, not a name to share."""
+
+    @pytest.fixture(autouse=True)
+    def _real_parsers(self, _mock_parsers) -> None:
+        """Route the module's mocked parsers to the real functions."""
+        mock_quality, mock_language = _mock_parsers
+        mock_quality.side_effect = parse_quality
+        mock_language.side_effect = parse_language
+
+    def test_a_plugin_default_names_no_language(self) -> None:
+        streams = convert_search_results(
+            [_copy("german-site"), _copy("other-site", "unknown")],
+            plugin_languages={"german-site": "de"},
+        )
+        codes = [s.language.code if s.language else None for s in streams]
+        assert codes == ["de", "unknown"]
+
+    def test_a_label_names_the_language_beside_a_default(self) -> None:
+        streams = convert_search_results(
+            [
+                _copy("german-site"),
+                _copy("label-site", "English Dub"),
+                _copy("other-site", "unknown"),
+            ],
+            plugin_languages={"german-site": "de"},
+        )
+        codes = [s.language.code if s.language else None for s in streams]
+        assert codes == ["de", "en", "en"]

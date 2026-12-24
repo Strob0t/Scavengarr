@@ -80,7 +80,7 @@ class HosterResolution:
         self._ranked: list[RankedStream] = []
         self._hosters: list[list[int]] = []  # indices into _ranked, rank order
         self._tasks: dict[str, asyncio.Task[ResolvedStream | None]] = {}
-        self._window_urls: tuple[str, ...] | None = None
+        self._window_keys: tuple[tuple[str, tuple[str, str] | None], ...] | None = None
         self._closed = False
 
     @property
@@ -119,11 +119,12 @@ class HosterResolution:
         # The window usually changes only when new results arrive; wakes from
         # a finished resolution rebuild the same list. Skipping the regroup
         # keeps those wakes cheap (the ended task already started its successor
-        # through _ended -> _start_due).
-        urls = tuple(stream.url for stream in self._ranked)
-        if urls == self._window_urls:
+        # through _ended -> _start_due). The hoster key counts too: a later
+        # batch can name the language of a link already in the window.
+        keys = tuple((stream.url, hoster_key(stream)) for stream in self._ranked)
+        if keys == self._window_keys:
             return
-        self._window_urls = urls
+        self._window_keys = keys
         considered = {stream.url for stream in self._ranked}
         for url, task in self._tasks.items():
             if url not in considered:
@@ -482,6 +483,26 @@ class ResolveFlow:
             if ranked[old].url in position
         }
 
+    async def _with_batch(
+        self,
+        full: list[RankedStream],
+        results: list[SearchResult],
+        seen: int,
+        plugin_languages: dict[str, str],
+    ) -> list[RankedStream]:
+        """*full*, the ranking of the first *seen* *results*, with the rest."""
+        new = await self._rank(results[seen:], plugin_languages)
+        known = {stream.url for stream in full}
+        if any(stream.url in known for stream in new):
+            # Copies of one URL share their language, which only a ranking of
+            # all of them together can tell.
+            return await self._rank(results, plugin_languages)
+        # Score only the new streams: re-sorting all of them per batch scored
+        # every stream again (10 ms per request on x86 for 200). Timsort merges
+        # the two sorted runs at C speed, where heapq.merge iterates through
+        # the whole list in Python.
+        return sorted([*full, *new], key=lambda s: -s.rank_score)
+
     async def _resolve_as_results_arrive(
         self,
         progress: SearchProgress,
@@ -494,20 +515,20 @@ class ResolveFlow:
     ) -> tuple[list[RankedStream], dict[int, ResolvedStream], bool]:
         """Resolve the search's links while it runs; stop when the answer is due.
 
-        Each new batch of results is ranked with the ones before and handed
-        to a ``HosterResolution`` (one link per hoster at a time, rank
-        order). Results arriving after *budget_ends* (the answer budget,
-        ``time.monotonic()``) are not taken, they go to the cache for the
-        next request; a request past the budget from the start (a retry)
-        takes the results known then. The answer is due when
-        ``resolve_target_count``
-        hosters have a video, or when the search is done (or past the
-        budget) and no resolution runs or is due, at the latest
-        ``post_budget_grace_seconds`` after the budget or at *deadline*;
-        resolutions still running then are cancelled. In the
-        *background* (no answer waits) there is no target: every hoster
-        resolves until done or the deadline, which fills the resolver's
-        cache.
+        Each new batch of results is ranked and merged with the ones before
+        (all results are ranked again when it repeats a known URL, whose
+        copies share their language) and handed to a ``HosterResolution``
+        (one link per hoster at a time, rank order). Results arriving after
+        *budget_ends* (the answer budget, ``time.monotonic()``) are not
+        taken, they go to the cache for the next request; a request past the
+        budget from the start (a retry) takes the results known then. The
+        answer is due when ``resolve_target_count`` hosters have a video, or
+        when the search is done (or past the budget) and no resolution runs
+        or is due, at the latest ``post_budget_grace_seconds`` after the
+        budget or at *deadline*; resolutions still running then are
+        cancelled. In the *background* (no answer waits) there is no target:
+        every hoster resolves until done or the deadline, which fills the
+        resolver's cache.
 
         The last value returned says whether the grace cut resolutions of a
         search that is done; those of a search still running are not the
@@ -542,15 +563,11 @@ class ResolveFlow:
                         # for it instead of staying until the stream deadline.
                         post_budget_deadline = now + self._post_budget_grace_s
                     if seen < len(progress.results) and not (past_budget and seen):
-                        new = progress.results[seen:]
-                        seen += len(new)
-                        # Score only the new streams: re-sorting all of them
-                        # per batch scored every stream again (10 ms per
-                        # request on x86 for 200). Timsort merges the two
-                        # sorted runs at C speed, where heapq.merge iterates
-                        # through the whole list in Python.
-                        full = full + await self._rank(new, plugin_languages)
-                        full.sort(key=lambda s: -s.rank_score)
+                        taken = progress.results[:]
+                        full = await self._with_batch(
+                            full, taken, seen, plugin_languages
+                        )
+                        seen = len(taken)
                     # A site that lists dozens of links for the same hosters
                     # must not fill the probe window with them (see
                     # ``cap_links_per_hoster``). Rebuilt on every wake, so a

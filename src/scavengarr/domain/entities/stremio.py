@@ -59,11 +59,16 @@ def quality_from_resolution(width: int | None, height: int | None) -> StreamQual
 
 @dataclass(frozen=True)
 class StreamLanguage:
-    """Language metadata for a stream link."""
+    """Language metadata for a stream link.
+
+    ``is_plugin_default``: the plugin's default language, a guess that
+    neither the release name nor the link names.
+    """
 
     code: str  # "de", "en", "de-sub", "en-sub"
     label: str  # "German Dub", "English Sub", etc.
     is_dubbed: bool  # True for dubs, False for subs
+    is_plugin_default: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)

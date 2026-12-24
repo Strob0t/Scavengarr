@@ -9,7 +9,11 @@ from dataclasses import replace
 import structlog
 
 from scavengarr.application.stremio.resolution import HosterResolution
-from scavengarr.domain.entities.stremio import RankedStream, ResolvedStream
+from scavengarr.domain.entities.stremio import (
+    RankedStream,
+    ResolvedStream,
+    StreamLanguage,
+)
 from scavengarr.domain.ports.browser_fetcher import PageClaim, page_claim
 
 from ..waiting import eventually
@@ -127,6 +131,26 @@ class TestRankOrder:
         before = starts
         resolution.update([_VOE, _VOE_2])
         assert starts == before
+
+    async def test_a_changed_language_regroups_the_hosters(self) -> None:
+        """A later batch can name the language of a link already in the
+        window: the URLs stay the same, the hoster and language groups do
+        not."""
+        german = StreamLanguage(code="de", label="German Dub", is_dubbed=True)
+        unknown = StreamLanguage(
+            code="unknown", label="Sprache unbekannt", is_dubbed=False
+        )
+        best = replace(_VOE, language=german)
+        unnamed = replace(_VOE_2, language=unknown)
+        resolution, _ = _resolution(_Resolver())
+
+        resolution.update([best, unnamed])
+        await _settle(resolution)
+        assert list(_urls(resolution)) == [_VOE.url, _VOE_2.url]
+
+        resolution.update([best, replace(unnamed, language=german)])
+        await _settle(resolution)
+        assert list(_urls(resolution)) == [_VOE.url]
 
     async def test_a_failing_resolver_counts_as_dead(self) -> None:
         async def _resolve(url: str, hoster: str) -> ResolvedStream | None:

@@ -2,14 +2,18 @@
 
 All notable changes to Scavengarr are documented in this file. Format: version, date, grouped changes. Newest entries first.
 
-## v0.6.4 - 2026-12-22
-
-Stremio: an answer waits by default at most 2 s past its answer budget for running resolutions, German titles are also searched in their second spelling, and dead alternatives no longer hold probe slots. Sources: the new plugins `oha` and `scnlog_stream`, the new `multiup` and the rewritten `gofile` resolver, and a mirror pool for VOE. Fixes: MegaKino refreshes its token cookie, and a host that a preferred `GET` cannot connect to counts as unreachable. Dependencies: 20 minor and patch updates and python-dateutil 4.0.0.
+## Unreleased (staging)
 
 ### Fixed: Unnamed Link Languages Shared from the Same URL
 
 - A stream link whose source names no language (`Sprache unbekannt`, or no language at all) now takes the language another link to the same URL names, when every named copy agrees: the same hoster URL is the same file, so one site's `GERMAN.DL` release name or German label describes another site's untagged server too. A dubbed label names the shared language before a subtitle one; conflicting languages keep the unnamed copy unnamed, and a named language is never replaced.
-- Tests: `test_stream_converter.py`.
+- Copies of one URL share their language also when they arrive in different result batches of a running search: a batch that repeats a known URL ranks all results so far again, and a link whose language changes moves to its new hoster and language group. Before, each batch was ranked alone, so the answer depended on which plugin finished first.
+- A plugin's default language no longer counts as a named one: it is not shared with other copies of the URL, does not conflict with a language a copy names, and is not replaced.
+- Tests: `test_stream_converter.py`, `test_resolve_flow.py`, `test_hoster_resolution.py`.
+
+## v0.6.4 - 2026-12-22
+
+Stremio: an answer waits by default at most 2 s past its answer budget for running resolutions, German titles are also searched in their second spelling, and dead alternatives no longer hold probe slots. Sources: the new plugins `oha` and `scnlog_stream`, the new `multiup` and the rewritten `gofile` resolver, and a mirror pool for VOE. Fixes: MegaKino refreshes its token cookie, and a host that a preferred `GET` cannot connect to counts as unreachable. Dependencies: 20 minor and patch updates and python-dateutil 4.0.0.
 
 ### Changed: Bounded Stream Answers and Cheaper Probing
 
