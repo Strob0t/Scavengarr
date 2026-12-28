@@ -24,7 +24,7 @@ httpx = { version = ">=0.28.1,<0.30.0", extras = ["http2"] }
 redis = "^8.1.0"
 guessit = "^4.4.0"
 pyyaml = "^6.0"
-rapidfuzz = "^3.14.3"
+rapidfuzz = ">=3.14.3,<5.0.0"
 unidecode = "^1.4.0"
 cryptography = ">=50,<52"
 uvloop = ">=0.23,<0.25"
